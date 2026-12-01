@@ -103,11 +103,11 @@ button.pill{font-variant-numeric:tabular-nums;font-size:1.15rem;min-width:96px}
     <div class="glass"><p class="hint" style="margin:0 0 4px">Ta demande</p><p id="tvTopic" style="margin:0 0 14px"></p>
       <div class="row" style="justify-content:space-between"><span>Heure du résumé</span><input id="tvTime" type="time" class="timeIn" aria-label="Heure du résumé"></div></div>
     <div id="tvHistory"></div>
-    <button id="tvDel" class="link wide">Supprimer cette veille</button>
+    <div class="row" style="justify-content:flex-end"><button id="tvDel" class="link">Supprimer cette veille</button></div>
   </div>
 </section>
 <div id="drawerWrap" hidden><div class="scrim" id="scrim"></div><aside class="glass drawer">
-  <button id="newBtn" class="main wide">+ Nouvelle veille</button>
+  <button id="newBtn" class="item">+ Nouvelle veille</button>
   <div id="menuList"></div>
   <button id="out2" class="link wide" style="margin-top:14px">Se déconnecter</button></aside></div>
 </main>
@@ -145,7 +145,7 @@ $("out1").onclick = $("out2").onclick = () => signOut(auth);
 onAuthStateChanged(auth,(u)=>{ if(unsub){unsub();unsub=null} if(!u){ $("drawerWrap").hidden = true; return show("auth"); } if(!u.emailVerified) return show("verify"); start(u); });
 
 const save = (data) => setDoc(doc(db,"users",auth.currentUser.uid),data,{merge:true});
-let tasks = [], current = null, unsubH = null, pendingGo = null, permsBound = false;
+let tasks = [], current = null, unsubH = null, pendingGo = null;
 const hhmm = (h,m) => `${pad(h)}:${pad(m)}`;
 const parseT = (v) => { const [h,m] = String(v).split(":").map(Number); return Number.isInteger(h) && Number.isInteger(m) ? {h,m} : null; };
 const nameOf = (t) => t.title || (t.topic.length > 32 ? t.topic.slice(0,32) + "…" : t.topic);
@@ -220,7 +220,7 @@ async function askNotif(silent = false){
     return;
   }
   try {
-    if(Notification.permission === "default") await Notification.requestPermission();
+    if(Notification.permission === "default") { if(silent) return; await Notification.requestPermission(); }
     if(Notification.permission === "granted"){
       await navigator.serviceWorker.register("sw.js");
       const reg = await navigator.serviceWorker.ready;
@@ -261,19 +261,27 @@ $("notif").onclick = () => askNotif(false);
 $("geo").onclick = () => askGeo(false);
 async function initPerms(){
   $("notifHint").hidden = !(iOS && !standalone);
-  if(!pushOk) $("notif").hidden = iOS && !standalone;
-  if(pushOk && Notification.permission === "granted") askNotif(true);
-  else if(pushOk && Notification.permission === "denied") $("notif").classList.add("off");
-  else if(pushOk && Notification.permission === "default" && (!iOS || standalone)) askNotif(true);
+  if(!pushOk) {
+    $("notif").hidden = iOS && !standalone;
+    $("notif").title = "Notifications non disponibles sur ce navigateur";
+  } else if(Notification.permission === "granted") {
+    $("notif").classList.remove("off");
+    $("notif").classList.add("done");
+    $("notif").title = "Notifications activées";
+    await askNotif(true);
+  } else if(Notification.permission === "denied") {
+    $("notif").classList.remove("done");
+    $("notif").classList.add("off");
+    $("notif").title = "Notifications bloquées — réglages du navigateur";
+  } else {
+    $("notif").classList.remove("done");
+    $("notif").classList.add("off");
+    $("notif").title = "Activer les notifications";
+  }
   let geoState = "prompt";
   try { geoState = (await navigator.permissions.query({name:"geolocation"})).state; } catch(e) {}
   if(geoState === "granted") askGeo(true);
   else if(geoState === "denied") $("geo").classList.add("off");
-  if(permsBound) return; permsBound = true;
-  document.addEventListener("click", async () => {
-    if(pushOk && Notification.permission === "default" && (!iOS || standalone)) await askNotif(true);
-    if(geoState === "prompt") askGeo(true);
-  }, {once:true});
 }
 
 function start(user){
