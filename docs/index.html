@@ -50,8 +50,13 @@ button.pill{font-variant-numeric:tabular-nums;font-size:1.15rem;min-width:96px}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.unk{color:var(--muted)}
 .upd{color:var(--muted);font-size:.88rem;margin:6px 0 0}
 
-.bar{display:flex;align-items:center;gap:12px;margin:6px 0 16px}.bar h1{margin:0;font-size:1.6rem}
-.icon{width:44px;height:44px;padding:0;font-size:1.3rem;flex:none}
+.bar{display:flex;align-items:center;gap:10px;margin:6px 0 16px}.bar h1{margin:0;font-size:1.6rem;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.icon{width:44px;height:44px;padding:0;font-size:1.3rem;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.icon.done{color:var(--ok)}
+.icon.off{color:var(--warn)}
+.statusMsg{font-size:.86rem;color:var(--muted);margin:-6px 4px 14px;min-height:0}
+.statusMsg.err{color:var(--bad)}
+.statusMsg.ok{color:var(--ok)}
 .timeIn{font:inherit;color:var(--ink);background:rgba(255,255,255,.16);border:1px solid var(--dim);border-radius:14px;padding:10px 12px;margin:0;width:auto;color-scheme:dark}
 #drawerWrap{position:fixed;inset:0;z-index:10;display:flex}
 .scrim{position:absolute;inset:0;background:rgba(0,0,0,.45)}
@@ -80,18 +85,19 @@ button.pill{font-variant-numeric:tabular-nums;font-size:1.15rem;min-width:96px}
     <p id="verErr" class="err" role="alert"></p></div>
 </section>
 <section id="app" hidden>
-  <div class="bar"><button id="menuBtn" class="icon" aria-label="Menu">&#9776;</button><h1 id="viewTitle">Nouvelle veille</h1></div>
+  <div class="bar">
+    <button id="menuBtn" class="icon" aria-label="Menu">&#9776;</button>
+    <h1 id="viewTitle">Nouvelle veille</h1>
+    <button id="geo" class="icon" aria-label="Partager ma position" title="Partager ma position">&#x1F4CD;</button>
+    <button id="notif" class="icon" aria-label="Activer les notifications" title="Activer les notifications">&#x1F514;</button>
+  </div>
+  <p id="barStatus" class="statusMsg" hidden></p>
+  <p id="notifHint" class="statusMsg" hidden>Sur iPhone : touche Partager puis « Sur l’écran d’accueil », et rouvre Veille depuis l’icône.</p>
   <div id="newView">
     <div class="glass"><h2>Que veux-tu surveiller ?</h2>
       <textarea id="topic" placeholder="Exemple : préviens-moi quand les pistes de ski de fond ouvrent près de Villars."></textarea>
       <div class="row"><input id="newTime" type="time" value="07:30" class="timeIn" aria-label="Heure du résumé"><button id="addTask" class="main grow">Ajouter</button></div>
       <p id="taskErr" class="err" role="alert"></p></div>
-    <div class="glass"><h2>Notifications et position</h2>
-      <p class="hint" style="margin:0 0 10px">Ton navigateur ou ton téléphone te demandera l’autorisation à ton premier appui sur l’écran. Accepte pour recevoir tes résumés.</p>
-      <button id="notif" class="wide">Activer les notifications</button><p id="notifInfo" class="info"></p>
-      <p id="notifHint" class="hint" hidden>Sur iPhone : bouton Partager, puis « Sur l’écran d’accueil », et rouvre Veille depuis l’icône.</p>
-      <button id="geo" class="wide" style="margin-top:10px">Partager ma position approximative</button><p id="geoInfo" class="info"></p>
-      <p class="hint" id="tz"></p></div>
   </div>
   <div id="taskView" hidden>
     <div class="glass"><p class="hint" style="margin:0 0 4px">Ta demande</p><p id="tvTopic" style="margin:0 0 14px"></p>
@@ -189,42 +195,84 @@ $("addTask").onclick = async () => {
   $("topic").value = ""; pendingGo = ref.id;
 };
 
-/* Notifications et position : la fenêtre d'autorisation est celle du système, au premier appui. */
+/* Notifications et position : icônes compactes dans la barre + demande navigateur. */
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const pushOk = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const b64 = (s) => { const p = "=".repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g,"+").replace(/_/g,"/")); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
-async function askNotif(){
-  if(!pushOk) return;
+let barTimer = null;
+function setBarStatus(msg, cls = "", autoHideMs = 0){
+  const el = $("barStatus");
+  if(barTimer){ clearTimeout(barTimer); barTimer = null; }
+  if(!msg){ el.hidden = true; el.textContent = ""; return; }
+  el.className = "statusMsg" + (cls ? " " + cls : "");
+  el.textContent = msg; el.hidden = false;
+  if(autoHideMs) barTimer = setTimeout(() => { el.hidden = true; }, autoHideMs);
+}
+function sameKey(a, b){
+  if(!a) return false;
+  const u = new Uint8Array(a);
+  return u.length === b.length && u.every((v, i) => v === b[i]);
+}
+async function askNotif(silent = false){
+  if(!pushOk){
+    if(!silent) setBarStatus(iOS && !standalone ? "Sur iPhone, ajoute d’abord l’appli à l’écran d’accueil (Partager → Sur l’écran d’accueil)." : "Notifications non supportées sur ce navigateur.", "err");
+    return;
+  }
   try {
     if(Notification.permission === "default") await Notification.requestPermission();
     if(Notification.permission === "granted"){
-      const reg = await navigator.serviceWorker.register("sw.js");
-      const sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64(VAPID_PUBLIC_KEY)});
+      await navigator.serviceWorker.register("sw.js");
+      const reg = await navigator.serviceWorker.ready;
+      const key = b64(VAPID_PUBLIC_KEY);
+      let sub = await reg.pushManager.getSubscription();
+      if(sub && !sameKey(sub.options && sub.options.applicationServerKey, key)){
+        await sub.unsubscribe();
+        sub = null;
+      }
+      if(!sub) sub = await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
       await save({pushSubscription:JSON.parse(JSON.stringify(sub))});
-      $("notifInfo").textContent = "Notifications activées."; $("notif").hidden = true;
-    } else if(Notification.permission === "denied") $("notifInfo").textContent = "Refusées. Autorise-les dans les réglages du navigateur ou de l’appareil.";
-  } catch(e){ $("notifInfo").textContent = "Impossible d’activer les notifications ici."; }
+      $("notif").classList.remove("off"); $("notif").classList.add("done"); $("notif").title = "Notifications activées";
+      if(!silent) setBarStatus("Notifications activées.", "ok", 3500);
+    } else if(Notification.permission === "denied"){
+      $("notif").classList.remove("done"); $("notif").classList.add("off"); $("notif").title = "Notifications bloquées";
+      if(!silent) setBarStatus("Notifications refusées. Autorise-les dans les réglages du navigateur (icône à gauche de l’URL).", "err");
+    }
+  } catch(e){
+    $("notif").classList.add("off");
+    setBarStatus("Impossible d’activer les notifications : " + (e && e.message ? e.message : "erreur inconnue"), "err");
+  }
 }
-function askGeo(){
-  if(!navigator.geolocation) return $("geoInfo").textContent = "Position indisponible sur cet appareil.";
+function askGeo(silent = false){
+  if(!navigator.geolocation){ if(!silent) setBarStatus("Position indisponible sur cet appareil.", "err"); return; }
   navigator.geolocation.getCurrentPosition(
-    (p) => { save({location:{lat:+p.coords.latitude.toFixed(2),lon:+p.coords.longitude.toFixed(2)}}); $("geoInfo").textContent = "Position enregistrée (précision d’environ 1 km)."; $("geo").hidden = true; },
-    (e) => { $("geoInfo").textContent = e.code === 1 ? "Refusée. Autorise la position dans les réglages du navigateur." : e.code === 2 ? "Position introuvable : active les services de localisation de l’appareil." : "La position a mis trop de temps. Réessaie."; },
+    (p) => {
+      save({location:{lat:+p.coords.latitude.toFixed(2),lon:+p.coords.longitude.toFixed(2)}});
+      $("geo").classList.remove("off"); $("geo").classList.add("done"); $("geo").title = "Position partagée";
+      if(!silent) setBarStatus("Position enregistrée.", "ok", 3500);
+    },
+    (e) => {
+      $("geo").classList.add("off");
+      if(!silent) setBarStatus(e.code === 1 ? "Position refusée dans les réglages du navigateur." : e.code === 2 ? "Position introuvable." : "Délai dépassé pour la position.", "err");
+    },
     {timeout:20000,maximumAge:600000});
 }
-$("notif").onclick = askNotif; $("geo").onclick = askGeo;
+$("notif").onclick = () => askNotif(false);
+$("geo").onclick = () => askGeo(false);
 async function initPerms(){
   $("notifHint").hidden = !(iOS && !standalone);
-  $("tz").textContent = "Fuseau détecté : " + timeZone.replace("_"," ") + " (l’heure suit ton appareil).";
-  if(pushOk && Notification.permission === "granted") askNotif();   // reconnexion : réabonnement sans nouvelle demande
+  if(!pushOk) $("notif").hidden = iOS && !standalone;
+  if(pushOk && Notification.permission === "granted") askNotif(true);
+  else if(pushOk && Notification.permission === "denied") $("notif").classList.add("off");
+  else if(pushOk && Notification.permission === "default" && (!iOS || standalone)) askNotif(true);
   let geoState = "prompt";
   try { geoState = (await navigator.permissions.query({name:"geolocation"})).state; } catch(e) {}
-  if(geoState === "granted") askGeo();
+  if(geoState === "granted") askGeo(true);
+  else if(geoState === "denied") $("geo").classList.add("off");
   if(permsBound) return; permsBound = true;
-  document.addEventListener("click", async () => {                    // premier appui : demandes natives
-    if(pushOk && Notification.permission === "default" && (!iOS || standalone)) await askNotif();
-    if(geoState === "prompt") askGeo();
+  document.addEventListener("click", async () => {
+    if(pushOk && Notification.permission === "default" && (!iOS || standalone)) await askNotif(true);
+    if(geoState === "prompt") askGeo(true);
   }, {once:true});
 }
 
