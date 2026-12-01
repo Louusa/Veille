@@ -193,11 +193,7 @@ async function push(userRef, sub, res, name) {
     for (const t of tasksSnap.docs) {
       const task = t.data();
       if (task.hour == null) { console.log("  veille sans heure, ignorée."); continue; }
-      let title = task.title;
-      if (!title) {
-        try { title = await titleFor(task.topic); await updateDoc(t.ref, { title }); console.log(`  nom donné : ${title}`); }
-        catch (e) { console.error("    nom impossible :", e.message); }
-      }
+      const title = task.title || String(task.topic || "Veille").slice(0, 45);
       const now = local(tz);
       let diff = task.hour * 60 + task.minute - now.min, key = now.key;
       if (diff < -30) { diff += 1440; key = now.tomorrow; }
@@ -209,17 +205,25 @@ async function push(userRef, sub, res, name) {
           await updateDoc(t.ref, { result: { ...res, at: now.label }, prepKey: key });
           await setDoc(doc(collection(t.ref, "summaries"), key), { ...res, at: now.label, createdAt: serverTimestamp() });
         } else if (diff <= 5 && task.sentKey !== key) {
-          console.log("    -> passe 2 : résumé frais et notification.");
-          let res;
-          try { res = { ...(await research(task.topic, tz, user.location)), at: now.label }; }
-          catch (e) {
-            console.error("    passe 2 recherche échouée :", e.message);
-            res = task.result || { verdict: "Indisponible", tone: "unk", summary: "La recherche a échoué ce matin.", at: now.label };
-          }
+          console.log("    -> passe 2 : notification immédiate, recherche ensuite.");
+          const res = task.result || {
+            verdict: "Veille déclenchée",
+            tone: "unk",
+            summary: "L’heure de ta veille est arrivée. Le résumé est en cours de mise à jour ; ouvre Veille pour le consulter.",
+            at: now.label,
+          };
+          // Enregistre et envoie l'alerte avant la recherche, qui peut être lente ou échouer.
           await updateDoc(t.ref, { result: res, sentKey: key });
           await setDoc(doc(collection(t.ref, "summaries"), key), { ...res, createdAt: serverTimestamp() });
           if (user.pushSubscription) await push(u.ref, user.pushSubscription, res, title);
           else console.log("    (pas d’envoi : notifications non activées)");
+          try {
+            const fresh = { ...(await research(task.topic, tz, user.location)), at: now.label };
+            await updateDoc(t.ref, { result: fresh });
+            await setDoc(doc(collection(t.ref, "summaries"), key), { ...fresh, createdAt: serverTimestamp() }, { merge: true });
+          } catch (e) {
+            console.error("    mise à jour du résumé après notification échouée :", e.message);
+          }
         } else console.log("    -> rien à faire maintenant.");
       } catch (e) { console.error("    erreur :", e.message); }
     }
